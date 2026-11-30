@@ -9,6 +9,8 @@ pub mod media;
 pub mod session;
 pub mod threads;
 pub mod upstream;
+#[cfg(test)]
+mod wake_tests;
 
 use crate::machine::{MachineRuntime, Power};
 use anyhow::Result;
@@ -41,7 +43,15 @@ const MAX_BODY: usize = 128 * 1024 * 1024;
 
 pub async fn serve(machine: Arc<MachineRuntime>) -> Result<()> {
     let port = machine.record().local_port;
-    let app = Router::new()
+    let app = router(machine);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+/// Every route T3 Code reaches the machine by.
+fn router(machine: Arc<MachineRuntime>) -> Router {
+    Router::new()
         .route("/.well-known/t3/environment", get(descriptor))
         .route("/oauth/token", post(oauth_token))
         .route("/api/auth/session", get(auth_session))
@@ -49,6 +59,8 @@ pub async fn serve(machine: Arc<MachineRuntime>) -> Result<()> {
         .route("/ws", get(ws))
         .route("/api/device-hub/{*path}", any(media::stream))
         .route("/api/preview-stream/{*path}", any(media::stream))
+        .route("/api/preview/tunnel", get(media::tunnel))
+        .route("/ws/voice", get(media::voice))
         .route("/oauth/mcp/register", post(link::register))
         .route("/oauth/mcp/decision", post(link::decision))
         .route("/oauth/mcp/token", post(link::token))
@@ -60,10 +72,7 @@ pub async fn serve(machine: Arc<MachineRuntime>) -> Result<()> {
         .fallback(fallback)
         .layer(middleware::from_fn(cors))
         .layer(middleware::from_fn(local_host_only))
-        .with_state(machine);
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    axum::serve(listener, app).await?;
-    Ok(())
+        .with_state(machine)
 }
 
 /// Web pages can reach 127.0.0.1 too, through DNS rebinding; only requests addressed to this
@@ -311,11 +320,11 @@ struct Relay {
     tailnet: bool,
 }
 
-/// Everything without a route of its own. Its sockets (dictation, and whatever T3 adds) are
-/// opened by a person, so they wake the machine.
+/// Everything without a route of its own. Its sockets are whatever T3 adds: one T3 Code opens on
+/// its own and retries would keep the machine from sleeping, so they never wake it.
 async fn fallback(State(m): M, upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>, req: Request) -> Response {
     match upgrade {
-        Ok(upgrade) => media::socket(m, upgrade, &req.into_parts().0, true).await,
+        Ok(upgrade) => media::socket(m, upgrade, &req.into_parts().0, media::Asleep::Unavailable).await,
         Err(_) => forward(State(m), req).await,
     }
 }
@@ -436,24 +445,38 @@ fn unreachable_status(s: StatusCode) -> bool {
 
 /// The machine's answer, streamed back unbuffered.
 fn stream_back(res: reqwest::Response) -> Response {
-    let mut out = Response::builder().status(res.status());
-    for (k, v) in res.headers() {
+    answer_head(res.status(), res.headers())
+        .body(Body::from_stream(res.bytes_stream()))
+        .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+}
+
+/// The machine's answer as T3 Code gets it: its status and end-to-end headers.
+fn answer_head(status: StatusCode, headers: &HeaderMap) -> axum::http::response::Builder {
+    let mut out = Response::builder().status(status);
+    for (k, v) in headers {
         if !HOP_BY_HOP.contains(&k.as_str()) {
             out = out.header(k, v);
         }
     }
-    out.body(Body::from_stream(res.bytes_stream()))
-        .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+    out
+}
+
+/// What a request woke the machine for, as logged: its path, minus the query and, on a route
+/// that carries its token in the path, everything after the route. Both may carry tokens.
+fn wake_reason(target: &str) -> String {
+    let path = target.split('?').next().unwrap_or_default();
+    match URL_TOKEN_ROUTES.iter().find(|r| path.starts_with(*r)) {
+        Some(route) => format!("a request to {route}…"),
+        None => format!("a request to {path}"),
+    }
 }
 
 /// Wakes the machine for a request that may, and answers 503 for one that may not.
-/// `why`: what woke it, logged, as every wake must be explainable.
-async fn wake(m: &MachineRuntime, allowed: bool, why: &str) -> Result<(), Response> {
+async fn wake(m: &MachineRuntime, allowed: bool, target: &str) -> Result<(), Response> {
     if !allowed {
         return Err(StatusCode::SERVICE_UNAVAILABLE.into_response());
     }
-    tracing::info!("waking {} for {why}", m.id());
-    m.ensure_awake()
+    m.ensure_awake(&wake_reason(target))
         .await
         .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response())
 }

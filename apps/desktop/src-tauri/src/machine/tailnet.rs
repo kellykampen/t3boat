@@ -78,7 +78,7 @@ impl MachineRuntime {
     }
 
     async fn join_tailnet_now(&self) -> Result<()> {
-        self.ensure_awake().await?;
+        self.ensure_awake("joining the tailnet").await?;
         self.kept_awake(async {
             let record = self.record();
             let snapshot = provision::snapshot_name(&record.name, &record.id);
@@ -273,7 +273,7 @@ impl MachineRuntime {
         if !record.tailscale {
             bail!("{} isn't on your tailnet", record.name);
         }
-        self.ensure_awake().await?;
+        self.ensure_awake("a tailnet pairing link").await?;
         if self.record().tailnet_url.is_none() {
             self.kept_awake(self.ensure_tailnet_serve()).await?;
         }

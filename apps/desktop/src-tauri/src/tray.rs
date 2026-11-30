@@ -438,7 +438,7 @@ async fn add_project(ui: State<'_, Ui>, id: String, project_id: String) -> Res {
 
 #[tauri::command]
 async fn wake_machine(ui: State<'_, Ui>, id: String) -> Res {
-    ui.app()?.machine(&id).map_err(err)?.ensure_awake().await.map_err(err)
+    ui.app()?.machine(&id).map_err(err)?.ensure_awake("the Wake now button").await.map_err(err)
 }
 
 #[tauri::command]
@@ -639,9 +639,7 @@ fn quit_app(handle: AppHandle) {
 }
 
 pub fn run() {
-    tracing_subscriber::fmt()
-        .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()))
-        .init();
+    init_logging();
     tauri::Builder::default()
         // Launching t3boat again, from an app launcher say, shows it.
         .plugin(tauri_plugin_single_instance::init(|handle, _, _| open_panel(handle, None)))
@@ -739,4 +737,113 @@ pub fn run() {
                 api.prevent_exit();
             }
         });
+}
+
+/// Logs to stdout and to a file: launched from Finder or at login, stdout goes nowhere, and every
+/// wake must stay explainable afterwards (`waking <id> for <why>`).
+fn init_logging() {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    use tracing_subscriber::{fmt, EnvFilter};
+    let filter = EnvFilter::new(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()));
+    let file = log_dir()
+        .and_then(|dir| LogFile::open(dir, LOG_LIMIT))
+        .map(|f| fmt::layer().with_ansi(false).with_writer(std::sync::Mutex::new(f)));
+    tracing_subscriber::registry().with(filter).with(fmt::layer()).with(file).init();
+}
+
+/// Kept at most 10 MB, plus the one before it.
+const LOG_LIMIT: u64 = 10 * 1024 * 1024;
+
+/// `~/Library/Logs/dev.t3boat.app` on macOS, where Console finds it.
+fn log_dir() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    let dir = dirs::home_dir()?.join("Library/Logs/dev.t3boat.app");
+    #[cfg(not(target_os = "macos"))]
+    let dir = dirs::data_local_dir()?.join("dev.t3boat.app").join("logs");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// `t3boat.log`, moved to `t3boat.log.1` (replacing the one before) once it passes `limit`,
+/// checked as it is written: the app runs for weeks.
+struct LogFile {
+    dir: std::path::PathBuf,
+    limit: u64,
+    file: std::fs::File,
+    len: u64,
+}
+
+impl LogFile {
+    fn open(dir: std::path::PathBuf, limit: u64) -> Option<Self> {
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("t3boat.log")).ok()?;
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut this = Self { dir, limit, file, len };
+        this.rotate_if_full();
+        Some(this)
+    }
+
+    fn rotate_if_full(&mut self) {
+        if self.len <= self.limit {
+            return;
+        }
+        let path = self.dir.join("t3boat.log");
+        // A rotation that moved the file but could not open its replacement: the handle writes to
+        // `t3boat.log.1`. Opening the replacement is all that is left to do.
+        if path.exists() && std::fs::rename(&path, self.dir.join("t3boat.log.1")).is_err() {
+            return;
+        }
+        if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            self.file = file;
+            self.len = 0;
+        }
+    }
+}
+
+impl std::io::Write for LogFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.rotate_if_full();
+        let n = self.file.write(buf)?;
+        self.len += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::LogFile;
+    use std::io::Write;
+
+    #[test]
+    fn the_log_rotates_as_it_is_written_and_keeps_one_before_it() {
+        let dir = std::env::temp_dir().join(format!("t3boat-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut log = LogFile::open(dir.clone(), 100).unwrap();
+        for _ in 0..3 {
+            log.write_all(&[b'a'; 60]).unwrap();
+            log.write_all(&[b'b'; 60]).unwrap();
+        }
+        let len = |name: &str| std::fs::metadata(dir.join(name)).map(|m| m.len()).unwrap_or(0);
+        assert!(len("t3boat.log") <= 120, "current: {}", len("t3boat.log"));
+        assert_eq!(len("t3boat.log.1"), 120, "the file before it, whole");
+        assert!(!dir.join("t3boat.log.2").exists());
+        // Reopened past the limit (a restart): rotated before anything is added.
+        std::fs::write(dir.join("t3boat.log"), [b'c'; 150]).unwrap();
+        let mut log = LogFile::open(dir.clone(), 100).unwrap();
+        assert_eq!((len("t3boat.log"), len("t3boat.log.1")), (0, 150));
+
+        // A rotation that moved the file but could not open the next one (here: it was removed
+        // after the move) opens it on the next write, without moving the old one again.
+        log.write_all(&[b'd'; 120]).unwrap();
+        std::fs::remove_file(dir.join("t3boat.log")).unwrap();
+        log.len = 200;
+        log.write_all(b"after").unwrap();
+        assert_eq!(std::fs::read(dir.join("t3boat.log")).unwrap(), b"after");
+        assert_eq!(len("t3boat.log.1"), 150, "the earlier file was not overwritten");
+    }
 }

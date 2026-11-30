@@ -2,6 +2,7 @@
 // WebKitWebDriver, under Xvfb on remote CI. Boat and T3 are fakes on a throwaway HOME (see run.sh).
 import { Builder, By, until } from "selenium-webdriver";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { idleProbes, intentionalWake } from "./probes.mjs";
 
 const app = process.argv[2];
 const shots = process.argv[3];
@@ -51,6 +52,23 @@ try {
   await see("Machines sleep 3 minutes after their agents finish");
   await see("Join machines to your tailnet");
   await shot("5-settings");
+
+  // OSS-63: T3 Code left connected to a sleeping machine, across more than two idle periods
+  // (the watchdog's is 180 s), retrying its probes. Nothing wakes it.
+  await click(By.css('button[aria-label="Back"]'));
+  const seconds = Number(process.env.PROBE_SECONDS ?? 400);
+  await idleProbes(seconds);
+  await see("Asleep");
+  await shot("6-still-asleep-after-probes");
+  await intentionalWake();
+  // Awake now: "Working" once the watchdog answers (it reports busy), "Running" before.
+  await driver.wait(
+    until.elementLocated(By.xpath("//*[normalize-space(.)='Working' or normalize-space(.)='Running']")),
+    60_000,
+    "the machine never showed as awake",
+  );
+  console.log("  ✓ the app shows the machine awake");
+  await shot("7-awake-after-intentional-wake");
   console.log("real-app E2E passed");
 } catch (e) {
   await shot("failure").catch(() => {});
