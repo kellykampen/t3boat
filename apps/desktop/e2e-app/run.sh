@@ -21,7 +21,7 @@ cp "$home/boat-calls.log" "$out/boat-calls.log" 2>/dev/null || true
 cp "$home/t3-calls.log" "$out/t3-calls.log" 2>/dev/null || true
 echo "Boat CLI calls made by the app:"; sort "$out/boat-calls.log" | uniq -c || true
 # The app must not have tried to change the (fake) sandbox while only being looked at.
-if grep -qE '^(resume|stop|delete|new|exec|snapshot ) ' "$out/boat-calls.log" 2>/dev/null; then
+if sed -E 's/^(--[a-z-]+ )*//' "$out/boat-calls.log" 2>/dev/null | grep -qE '^(resume|stop|delete|new|exec|scp|host|snapshot [^s]|snapshot rm) '; then
   echo "the app tried to change a sandbox"; status=1
 fi
 exit $status
