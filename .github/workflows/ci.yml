@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    name: Desktop (typecheck, scripts, Rust tests)
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runner identity
+        run: |
+          echo "runner: $RUNNER_NAME ($RUNNER_OS/$RUNNER_ARCH)"
+          cat /etc/os-release | head -2
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install JavaScript dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck and build the desktop UI
+        # The Rust crate embeds apps/desktop/dist at compile time.
+        run: bun run --cwd apps/desktop build
+
+      - name: Check the machine scripts parse
+        run: |
+          bash -n apps/desktop/src-tauri/src/machine/provision.sh
+          for s in apps/desktop/src-tauri/src/machine/*.sh; do bash -n "$s"; done
+          node --check apps/desktop/src-tauri/src/machine/watchdog.mjs
+
+      - name: Install Tauri system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libssl-dev libdbus-1-dev pkg-config build-essential
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - name: Rust tests
+        run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
