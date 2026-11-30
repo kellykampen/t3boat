@@ -14,7 +14,8 @@ const WATCHDOG_MJS: &str = include_str!("watchdog.mjs");
 const T3_PORT: u16 = 3773;
 const WATCHDOG_PORT: u16 = 3774;
 
-/// Identifies the provisioning scripts; a machine provisioned with others gets them on wake.
+/// Identifies the provisioning scripts; a machine provisioned with others gets them on wake, or
+/// in place while it runs.
 pub fn revision() -> String {
     let hash = fnv1a(PROVISION_SH.bytes().chain(WATCHDOG_MJS.bytes()).chain(SLEEP_AFTER_SECS.to_string().bytes()));
     format!("{hash:016x}")
@@ -52,16 +53,16 @@ pub fn size(id: &str) -> Result<&'static SizeInfo> {
 }
 
 /// How long a machine stays up after the last agent turn and the last action through t3boat.
-/// Long enough to read a result and type a follow-up without waiting for a wake; idle minutes
-/// cost under a cent even on the large size.
-pub const SLEEP_AFTER_SECS: u64 = 300;
+/// Long enough to read a result and type a follow-up without waiting for a wake; a wake soon
+/// after is quick, as Boat usually keeps the stopped VM about 10 minutes.
+pub const SLEEP_AFTER_SECS: u64 = 180;
 
 /// The machine's sandbox, as Boat lists it.
 pub fn sandbox_name(name: &str) -> String {
     format!("t3boat · {name}")
 }
 
-/// The saved snapshot the watchdog replaces at every sleep. Boat deletes a stopped sandbox's
+/// The saved snapshot replaced at every sleep. Boat deletes a stopped sandbox's
 /// disk after 14 days; this stays, so the machine can be restored from it. Unique per machine,
 /// whoever else uses the Boat account. Boat takes lowercase letters, digits and dashes.
 pub fn snapshot_name(name: &str, machine_id: &str) -> String {
@@ -87,9 +88,10 @@ pub fn check_start_snapshot(s: &str) -> Result<()> {
 }
 
 /// Copies the scripts over as a file (the watchdog secret and the Tailscale key must not appear
-/// in any command line) and runs `provision.sh`. `tailscale`: join the user's tailnet with this
-/// key; only a create passes one, so an upgrade never logs a machine in or needs the key. The
-/// key reaches `provision.sh` as a 0600 file in the script's temp dir, deleted on exit.
+/// in any command line) and runs `provision.sh`. No T3 version: T3 is left as it runs, neither
+/// installed nor restarted. `tailscale`: join the user's tailnet with this key; only a create
+/// passes one, so an upgrade never logs a machine in or needs the key. The key reaches
+/// `provision.sh` as a 0600 file in the script's temp dir, deleted on exit.
 /// `fresh`: the disk came from someone else's snapshot (possibly another t3boat machine's), so
 /// its T3 and watchdog identity is wiped before anything else.
 #[allow(clippy::too_many_arguments)]
@@ -97,14 +99,14 @@ pub async fn run(
     boat: &Boat,
     sandbox_id: &str,
     name: &str,
-    t3_version: &str,
+    t3_version: Option<&str>,
     watchdog_secret: &str,
     snapshot: &str,
     mint_upstream_token: bool,
     tailscale: Option<&AuthKey>,
     fresh: bool,
 ) -> Result<Provisioned> {
-    let script = script(name, t3_version, watchdog_secret, snapshot, mint_upstream_token, tailscale, fresh)?;
+    let script = script(sandbox_id, name, t3_version, watchdog_secret, snapshot, mint_upstream_token, tailscale, fresh)?;
     let name = format!("t3boat-provision-{}.sh", random_token());
     let local = std::env::temp_dir().join(&name);
     crate::store::write_private(&local, script.as_bytes())?;
@@ -123,9 +125,11 @@ pub async fn run(
 
 /// The uploaded script: unpacks `provision.sh` and `watchdog.mjs` (and the Tailscale key, as a
 /// 0600 file) into a temp dir it deletes on exit, with itself, and runs `provision.sh`.
+#[allow(clippy::too_many_arguments)]
 fn script(
+    sandbox_id: &str,
     name: &str,
-    t3_version: &str,
+    t3_version: Option<&str>,
     watchdog_secret: &str,
     snapshot: &str,
     mint_upstream_token: bool,
@@ -144,16 +148,17 @@ fn script(
         "set -e; d=$(mktemp -d); trap 'rm -rf \"$d\" \"$0\"' EXIT\n\
          echo {p} | base64 -d > \"$d/provision.sh\"; echo {w} | base64 -d > \"$d/watchdog.mjs\"\n\
          {ts_file}\
-         T3BOAT_SECRET={s} {ts_env}bash \"$d/provision.sh\" {v} {sleep} {snapshot} {mint} {name} {fresh}\n",
+         T3BOAT_SECRET={s} {ts_env}bash \"$d/provision.sh\" {v} {sleep} {snapshot} {mint} {name} {fresh} {sandbox}\n",
         p = b64(PROVISION_SH),
         w = b64(WATCHDOG_MJS),
-        v = shell_word(t3_version)?,
+        v = shell_word(t3_version.unwrap_or("-"))?,
         s = shell_word(watchdog_secret)?,
         sleep = SLEEP_AFTER_SECS,
         snapshot = shell_word(snapshot)?,
         mint = u8::from(mint_upstream_token),
         name = shell_word(name)?,
         fresh = u8::from(fresh),
+        sandbox = shell_word(sandbox_id)?,
     ))
 }
 
@@ -199,8 +204,18 @@ pub async fn create(
     created(&id);
     progress(if tailscale.is_some() { "Installing T3 Code and Tailscale" } else { "Installing T3 Code" });
     let secret = random_token();
-    let provisioned =
-        run(boat, &id, name, t3_version, &secret, &snapshot_name(name, &id), true, tailscale, start_from.is_some()).await?;
+    let provisioned = run(
+        boat,
+        &id,
+        name,
+        Some(t3_version),
+        &secret,
+        &snapshot_name(name, &id),
+        true,
+        tailscale,
+        start_from.is_some(),
+    )
+    .await?;
     progress("Opening the machine's address");
     let (upstream_url, watchdog_url) = host(boat, &id).await?;
     Ok(Machine {
@@ -225,6 +240,7 @@ pub async fn create(
         connect: false,
         tailscale: tailscale.is_some(),
         tailnet_url: None,
+        saved_stop: None,
     })
 }
 
@@ -237,7 +253,7 @@ mod tests {
     #[test]
     fn tailscale_key_travels_as_a_file() {
         let key = AuthKey::parse(KEY).unwrap();
-        let s = script("dev", "0.0.21", "secret", "t3boat-dev-bx", true, Some(&key), false).unwrap();
+        let s = script("bx_dev", "dev", Some("0.0.21"), "secret", "t3boat-dev-bx", true, Some(&key), false).unwrap();
         assert!(!s.contains(KEY), "the key must not appear in the clear");
         assert!(s.contains(&base64::engine::general_purpose::STANDARD.encode(KEY)));
         assert!(s.contains("(umask 077; echo "));
@@ -246,8 +262,17 @@ mod tests {
 
     #[test]
     fn no_tailscale_without_a_key() {
-        let s = script("dev", "0.0.21", "secret", "t3boat-dev-bx", false, None, false).unwrap();
+        let s = script("bx_dev", "dev", Some("0.0.21"), "secret", "t3boat-dev-bx", false, None, false).unwrap();
         assert!(!s.contains("tailscale.key") && !s.contains("T3BOAT_TAILSCALE"));
+    }
+
+    #[test]
+    fn names_the_sandbox_and_upgrades_live_without_a_version() {
+        let live = script("bx_xnfee34h", "skiff", None, "secret", "t3boat-skiff-bx-xnfee34h", false, None, false).unwrap();
+        assert!(live.contains("bash \"$d/provision.sh\" - 180 t3boat-skiff-bx-xnfee34h 0 skiff 0 bx_xnfee34h\n"), "{live}");
+        let fresh = script("bx_new", "dev", Some("0.0.21"), "secret", "t3boat-dev-bx-new", true, None, true).unwrap();
+        assert!(fresh.contains("bash \"$d/provision.sh\" 0.0.21 180 t3boat-dev-bx-new 1 dev 1 bx_new\n"), "{fresh}");
+        assert!(script("bx;id", "dev", None, "secret", "t3boat-dev", false, None, false).is_err());
     }
 
     #[test]

@@ -34,6 +34,7 @@ type Seed = Omit<
   | "projects"
   | "keepAwakeUntil"
   | "keepAwakeForever"
+  | "waiting"
   | "tailscale"
   | "tailscaleJoin"
   | "tailnetUrl"
@@ -58,6 +59,7 @@ const machine = (m: Seed): MachineView => ({
   keepAwakeForever: false,
   tailscale: false,
   tailscaleJoin: null,
+  waiting: false,
   ...m,
   ...(m.tailscale ? served(m.name, m.tailnetRoute ?? false) : NOT_SERVED),
 });
@@ -87,8 +89,8 @@ const SNAPSHOTS: SavedSnapshot[] = [
   { name: "postgres-16-seeded", createdAt: daysAgo(41), sourceSandboxId: "sb_7f2a", status: "ready" },
 ];
 
-/** An idle machine's detail: sleeps 5 minutes from now. */
-const idle = () => ({ detail: "Idle · sleeps in 5m", countdown: { template: "Idle · sleeps in {left}", endsAt: Date.now() + 5 * 60_000 } });
+/** An idle machine's detail: sleeps 3 minutes from now. */
+const idle = () => ({ detail: "Idle · sleeps in 3m", countdown: { template: "Idle · sleeps in {left}", endsAt: Date.now() + 3 * 60_000 } });
 
 const WAKING = { state: "waking", detail: "Waking up…", countdown: null } as const;
 
