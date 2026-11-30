@@ -11,6 +11,11 @@ set -euo pipefail
 
 version="$1" sleep_after="$2" snapshot="$3" mint_upstream="$4" name="$5" fresh="$6" sandbox="$7"
 secret="$T3BOAT_SECRET"
+# A live upgrade runs on a machine in use: it must never wipe it as a fresh copy.
+if [ "$version" = - ] && [ "$fresh" = 1 ]; then
+  echo "refusing a live upgrade of a fresh disk" >&2
+  exit 1
+fi
 
 # A new machine started from a saved snapshot, maybe another t3boat machine's: drop that
 # machine's identity before it can act as it (its watchdog would snapshot over the source's

@@ -136,6 +136,9 @@ fn script(
     tailscale: Option<&AuthKey>,
     fresh: bool,
 ) -> Result<String> {
+    if fresh && t3_version.is_none() {
+        bail!("a fresh disk is provisioned by a create, never upgraded live");
+    }
     let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
     let (ts_file, ts_env) = match tailscale {
         Some(key) => (
@@ -273,6 +276,7 @@ mod tests {
         let fresh = script("bx_new", "dev", Some("0.0.21"), "secret", "t3boat-dev-bx-new", true, None, true).unwrap();
         assert!(fresh.contains("bash \"$d/provision.sh\" 0.0.21 180 t3boat-dev-bx-new 1 dev 1 bx_new\n"), "{fresh}");
         assert!(script("bx;id", "dev", None, "secret", "t3boat-dev", false, None, false).is_err());
+        assert!(script("bx_new", "dev", None, "secret", "t3boat-dev-bx-new", false, None, true).is_err());
     }
 
     #[test]

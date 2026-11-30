@@ -39,6 +39,11 @@ jobs:
           bash -n apps/desktop/src-tauri/src/machine/provision.sh
           for s in apps/desktop/src-tauri/src/machine/*.sh; do bash -n "$s"; done
           node --check apps/desktop/src-tauri/src/machine/watchdog.mjs
+          # A live upgrade (`-`) of a fresh disk is refused before the wipe.
+          if T3BOAT_SECRET=x HOME="$RUNNER_TEMP/fake-home" bash apps/desktop/src-tauri/src/machine/provision.sh - 180 snap 0 dev 1 bx_1 2>err.txt; then
+            echo "live upgrade of a fresh disk was not refused"; exit 1
+          fi
+          grep -q "refusing a live upgrade of a fresh disk" err.txt
 
       - name: Install Tauri system libraries
         run: |
@@ -55,3 +60,38 @@ jobs:
 
       - name: Rust tests
         run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+
+  e2e:
+    name: Desktop UI E2E (remote, Playwright)
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runner identity
+        run: echo "runner: $RUNNER_NAME ($RUNNER_OS/$RUNNER_ARCH)"
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install JavaScript dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build the desktop UI
+        run: bun run --cwd apps/desktop build
+
+      - name: Install Chromium
+        working-directory: apps/desktop
+        run: bunx playwright install --with-deps chromium
+
+      - name: E2E against the built UI
+        working-directory: apps/desktop
+        run: bun run test:e2e:ci
+
+      - name: Upload screenshots and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-e2e
+          path: |
+            apps/desktop/e2e-results
+            apps/desktop/e2e-report
