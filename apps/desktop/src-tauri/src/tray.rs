@@ -788,18 +788,14 @@ impl LogFile {
             return;
         }
         let path = self.dir.join("t3boat.log");
-        if std::fs::rename(&path, self.dir.join("t3boat.log.1")).is_err() {
+        // A rotation that moved the file but could not open its replacement: the handle writes to
+        // `t3boat.log.1`. Opening the replacement is all that is left to do.
+        if path.exists() && std::fs::rename(&path, self.dir.join("t3boat.log.1")).is_err() {
             return;
         }
-        match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-            Ok(file) => {
-                self.file = file;
-                self.len = 0;
-            }
-            // Keep writing where the handle points, under its old name again.
-            Err(_) => {
-                let _ = std::fs::rename(self.dir.join("t3boat.log.1"), path);
-            }
+        if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            self.file = file;
+            self.len = 0;
         }
     }
 }
@@ -838,7 +834,16 @@ mod log_tests {
         assert!(!dir.join("t3boat.log.2").exists());
         // Reopened past the limit (a restart): rotated before anything is added.
         std::fs::write(dir.join("t3boat.log"), [b'c'; 150]).unwrap();
-        let _ = LogFile::open(dir.clone(), 100).unwrap();
+        let mut log = LogFile::open(dir.clone(), 100).unwrap();
         assert_eq!((len("t3boat.log"), len("t3boat.log.1")), (0, 150));
+
+        // A rotation that moved the file but could not open the next one (here: it was removed
+        // after the move) opens it on the next write, without moving the old one again.
+        log.write_all(&[b'd'; 120]).unwrap();
+        std::fs::remove_file(dir.join("t3boat.log")).unwrap();
+        log.len = 200;
+        log.write_all(b"after").unwrap();
+        assert_eq!(std::fs::read(dir.join("t3boat.log")).unwrap(), b"after");
+        assert_eq!(len("t3boat.log.1"), 150, "the earlier file was not overwritten");
     }
 }
