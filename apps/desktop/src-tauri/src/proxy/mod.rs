@@ -9,6 +9,8 @@ pub mod media;
 pub mod session;
 pub mod threads;
 pub mod upstream;
+#[cfg(test)]
+mod wake_tests;
 
 use crate::machine::{MachineRuntime, Power};
 use anyhow::Result;
@@ -41,7 +43,15 @@ const MAX_BODY: usize = 128 * 1024 * 1024;
 
 pub async fn serve(machine: Arc<MachineRuntime>) -> Result<()> {
     let port = machine.record().local_port;
-    let app = Router::new()
+    let app = router(machine);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+/// Every route T3 Code reaches the machine by.
+fn router(machine: Arc<MachineRuntime>) -> Router {
+    Router::new()
         .route("/.well-known/t3/environment", get(descriptor))
         .route("/oauth/token", post(oauth_token))
         .route("/api/auth/session", get(auth_session))
@@ -62,10 +72,7 @@ pub async fn serve(machine: Arc<MachineRuntime>) -> Result<()> {
         .fallback(fallback)
         .layer(middleware::from_fn(cors))
         .layer(middleware::from_fn(local_host_only))
-        .with_state(machine);
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    axum::serve(listener, app).await?;
-    Ok(())
+        .with_state(machine)
 }
 
 /// Web pages can reach 127.0.0.1 too, through DNS rebinding; only requests addressed to this
@@ -454,12 +461,17 @@ fn answer_head(status: StatusCode, headers: &HeaderMap) -> axum::http::response:
     out
 }
 
+/// What a request woke the machine for, as logged: its path. The query may carry tokens.
+fn wake_reason(target: &str) -> String {
+    format!("a request to {}", target.split('?').next().unwrap_or_default())
+}
+
 /// Wakes the machine for a request that may, and answers 503 for one that may not.
-async fn wake(m: &MachineRuntime, allowed: bool, why: &str) -> Result<(), Response> {
+async fn wake(m: &MachineRuntime, allowed: bool, target: &str) -> Result<(), Response> {
     if !allowed {
         return Err(StatusCode::SERVICE_UNAVAILABLE.into_response());
     }
-    m.ensure_awake(why)
+    m.ensure_awake(&wake_reason(target))
         .await
         .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response())
 }

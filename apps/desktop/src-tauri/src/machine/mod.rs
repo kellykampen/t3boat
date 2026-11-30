@@ -287,6 +287,19 @@ impl MachineRuntime {
         self.set_power(Power::Missing);
     }
 
+    /// What Boat last said, as a test sets it.
+    #[cfg(test)]
+    pub(crate) fn set_power_for_test(&self, p: Power) {
+        self.set_power(p);
+    }
+
+    /// Whether anything counted as use since this app started: a heartbeat sent, or a person's
+    /// action noted.
+    #[cfg(test)]
+    pub(crate) fn used_for_test(&self) -> bool {
+        self.last_heartbeat.lock().unwrap().is_some() || self.last_user_action.lock().unwrap().is_some()
+    }
+
     /// Missing is final: a Boat answer or a wake still in flight from before must not revive a
     /// deleted machine.
     fn set_power(&self, p: Power) {

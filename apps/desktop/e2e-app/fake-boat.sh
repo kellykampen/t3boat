@@ -11,5 +11,7 @@ case "${1:-}" in
   usage) echo '{"billingMultiplier":1,"dollars":0.12,"running":false,"sandboxId":"bx_e2e00001","sandboxType":"default","seconds":12000,"secondsPerDollar":100000}' ;;
   limits) echo '{"starts":{"day":{"used":1,"limit":50}}}' ;;
   snapshots) echo '{"named":[],"snapshots":[]}' ;;
+  # A wake reaches this far; refused, so the test sees exactly one attempt and nothing runs.
+  resume) echo "fake boat: resume refused by the test" >&2; exit 1 ;;
   *) echo "fake boat: ${1:-} is not part of this test" >&2; exit 1 ;;
 esac

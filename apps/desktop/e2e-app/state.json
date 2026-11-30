@@ -13,7 +13,9 @@
       "t3Version": "0.0.21",
       "provisionRevision": "e2e",
       "environmentId": "env_e2e",
-      "clientTokens": [],
+      "clientTokens": [
+        "e2e-client-token"
+      ],
       "linkTokens": [],
       "createdAt": 1764460000,
       "savedStop": "2026-11-30T06:01:51Z"

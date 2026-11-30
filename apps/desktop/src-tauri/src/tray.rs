@@ -639,9 +639,7 @@ fn quit_app(handle: AppHandle) {
 }
 
 pub fn run() {
-    tracing_subscriber::fmt()
-        .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()))
-        .init();
+    init_logging();
     tauri::Builder::default()
         // Launching t3boat again, from an app launcher say, shows it.
         .plugin(tauri_plugin_single_instance::init(|handle, _, _| open_panel(handle, None)))
@@ -739,4 +737,32 @@ pub fn run() {
                 api.prevent_exit();
             }
         });
+}
+
+/// Logs to stdout and to a file: launched from Finder or at login, stdout goes nowhere, and every
+/// wake must stay explainable afterwards (`waking <id> for <why>`).
+fn init_logging() {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    use tracing_subscriber::{fmt, EnvFilter};
+    let filter = EnvFilter::new(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into()));
+    let file = log_file().map(|f| fmt::layer().with_ansi(false).with_writer(std::sync::Mutex::new(f)));
+    tracing_subscriber::registry().with(filter).with(fmt::layer()).with(file).init();
+}
+
+/// Kept at most 10 MB, plus the one before it.
+const LOG_LIMIT: u64 = 10 * 1024 * 1024;
+
+/// `~/Library/Logs/dev.t3boat.app/t3boat.log` on macOS, where Console finds it.
+fn log_file() -> Option<std::fs::File> {
+    #[cfg(target_os = "macos")]
+    let dir = dirs::home_dir()?.join("Library/Logs/dev.t3boat.app");
+    #[cfg(not(target_os = "macos"))]
+    let dir = dirs::data_local_dir()?.join("dev.t3boat.app").join("logs");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("t3boat.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_LIMIT) {
+        let _ = std::fs::rename(&path, dir.join("t3boat.log.1"));
+    }
+    std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
 }

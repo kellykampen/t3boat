@@ -22,9 +22,22 @@ dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
 ' "$out" "$here" "$app" || status=$?
 cp "$home/boat-calls.log" "$out/boat-calls.log" 2>/dev/null || true
 cp "$home/t3-calls.log" "$out/t3-calls.log" 2>/dev/null || true
+# The app's own log (OSS-63): every wake names its cause.
+cp "$home/.local/share/dev.t3boat.app/logs/t3boat.log" "$out/t3boat.log" 2>/dev/null || true
+echo "Wake causes the app logged:"; grep -E 'waking ' "$out/t3boat.log" || echo "  (none)"
+if [ "$(grep -cE 'waking bx_e2e00001 for ' "$out/t3boat.log" 2>/dev/null)" != 1 ] || ! grep -q 'waking bx_e2e00001 for a request to /ws/voice' "$out/t3boat.log"; then
+  echo "want exactly one logged wake, for the dictation socket"; status=1
+fi
 echo "Boat CLI calls made by the app:"; sort "$out/boat-calls.log" | uniq -c || true
-# The app must not have tried to change the (fake) sandbox while only being looked at.
-if sed -E 's/^(--[a-z-]+ )*//' "$out/boat-calls.log" 2>/dev/null | grep -qE '^(resume|stop|delete|new|exec|scp|host|snapshot [^s]|snapshot rm) '; then
-  echo "the app tried to change a sandbox"; status=1
+# The app must not have tried to change the (fake) sandbox while only being looked at and
+# probed; after the intentional open (marked `## intentional`), exactly one resume and nothing else.
+calls() { sed -E 's/^(--[a-z-]+ )*//' "$out/boat-calls.log" 2>/dev/null; }
+mutating='^(resume|stop|delete|new|exec|scp|host|snapshot [^s]|snapshot rm) '
+if calls | sed '/^## intentional/,$d' | grep -qE "$mutating"; then
+  echo "the app tried to change a sandbox before any intentional action"; status=1
+fi
+after="$(calls | sed -n '/^## intentional/,$p' | grep -E "$mutating" || true)"
+if ! grep -q '^## intentional' "$out/boat-calls.log" 2>/dev/null || [ "$(printf '%s\n' "$after" | grep -c '^resume ')" != 1 ] || printf '%s\n' "$after" | grep -vqE '^(resume |$)'; then
+  echo "want exactly one resume after the intentional action, got:"; printf '%s\n' "$after"; status=1
 fi
 exit $status
