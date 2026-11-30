@@ -69,7 +69,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Runner identity
-        run: echo "runner: $RUNNER_NAME ($RUNNER_OS/$RUNNER_ARCH)"
+        run: |
+          echo "runner: $RUNNER_NAME ($RUNNER_OS/$RUNNER_ARCH)"
 
       - uses: oven-sh/setup-bun@v2
 
