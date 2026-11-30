@@ -6,10 +6,15 @@ const shots = "e2e-results/screenshots";
 test("machine details show the 3-minute auto sleep and the idle resize hint", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Details for side-quest" }).first().click();
-  await expect(page.getByText("Sleeps 3 min after agents finish; asleep is free")).toBeVisible();
+  const sleep = page.getByText("Sleeps 3 min after agents finish; asleep is free");
+  await expect(sleep).toBeVisible();
+  await sleep.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${shots}/machine-details-auto-sleep.png` });
   await page.locator("details.more summary").click();
-  await expect(page.getByText("Restarts onto the new size now", { exact: true })).toBeVisible();
-  await page.screenshot({ path: `${shots}/machine-details.png`, fullPage: true });
+  const resize = page.getByText("Restarts onto the new size now", { exact: true });
+  await expect(resize).toBeVisible();
+  await resize.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${shots}/machine-details-resize.png` });
 });
 
 test("new machine shows the 3-minute sleep hint", async ({ page }) => {
