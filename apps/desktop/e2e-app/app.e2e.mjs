@@ -61,7 +61,14 @@ try {
   await see("Asleep");
   await shot("6-still-asleep-after-probes");
   await intentionalWake();
-  await shot("7-after-intentional-wake");
+  // Awake now: "Working" once the watchdog answers (it reports busy), "Running" before.
+  await driver.wait(
+    until.elementLocated(By.xpath("//*[normalize-space(.)='Working' or normalize-space(.)='Running']")),
+    60_000,
+    "the machine never showed as awake",
+  );
+  console.log("  ✓ the app shows the machine awake");
+  await shot("7-awake-after-intentional-wake");
   console.log("real-app E2E passed");
 } catch (e) {
   await shot("failure").catch(() => {});

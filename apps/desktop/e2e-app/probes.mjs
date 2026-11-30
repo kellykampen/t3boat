@@ -20,7 +20,7 @@ export function open(path, { auth = true } = {}) {
       "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
     };
     if (auth) headers.Authorization = `DPoP ${TOKEN}`;
-    const req = request({ host: "127.0.0.1", port: PORT, path, headers, timeout: 60_000 });
+    const req = request({ host: "127.0.0.1", port: PORT, path, headers, timeout: 180_000 });
     req.on("upgrade", (res, socket) => { socket.destroy(); resolve({ status: 101, headers: res.headers }); });
     req.on("response", (res) => { res.resume(); resolve({ status: res.statusCode, headers: res.headers }); });
     req.on("timeout", () => req.destroy(new Error(`${path} timed out`)));
@@ -61,12 +61,12 @@ export async function idleProbes(seconds) {
   console.log(`  ✓ ${tunnel} tunnel probes refused (403 + x-t3-tunnel-port-refused) and ${streams} stream/unknown sockets answered 503 over ${seconds} s; no resume`);
 }
 
-/** Dictation, opened by a person: exactly one wake. */
+/** Dictation, opened by a person: exactly one wake, and the socket reaches the machine. */
 export async function intentionalWake() {
   mark("intentional: dictation opened by a person");
+  const started = Date.now();
   const v = await open("/ws/voice");
-  // The fake Boat refuses the resume, so the socket gets 503 after the attempt.
-  expect(v.status === 503, `voice: HTTP ${v.status}, want 503 after the refused resume`);
+  expect(v.status === 101, `voice: HTTP ${v.status}, want 101 from the woken machine`);
   expect(resumes().length === 1, `want exactly one resume for the intentional open, got ${resumes().length}`);
-  console.log("  ✓ one intentional open (dictation) made exactly one resume attempt");
+  console.log(`  ✓ one intentional open (dictation): exactly one resume, delivered to the machine (101) after ${((Date.now() - started) / 1000).toFixed(1)} s`);
 }
