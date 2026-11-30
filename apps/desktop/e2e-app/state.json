@@ -15,8 +15,12 @@
       "environmentId": "env_e2e",
       "clientTokens": [],
       "linkTokens": [],
-      "createdAt": 1764460000
+      "createdAt": 1764460000,
+      "savedStop": "2026-11-30T06:01:51Z"
     }
   ],
-  "settings": { "startAtLogin": false, "tailscale": "off" }
+  "settings": {
+    "startAtLogin": false,
+    "tailscale": "off"
+  }
 }

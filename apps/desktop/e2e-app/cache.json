@@ -1,0 +1,4 @@
+{
+  "descriptor": { "environmentId": "env_e2e", "label": "e2e-skiff", "serverVersion": "0.0.21", "platform": { "os": "linux", "arch": "x64" } },
+  "authSession": { "authenticated": true, "sessionId": "e2e-session", "sessionMethod": "bearer", "scopes": [], "permissions": [] }
+}

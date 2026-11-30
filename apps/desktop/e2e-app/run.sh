@@ -9,6 +9,9 @@ home="$(mktemp -d)"
 install -D -m 755 "$here/fake-boat.sh" "$home/.ascii/bin/boat"
 install -D -m 755 "$here/fake-t3.sh" "$home/.t3/bin/t3"
 install -D -m 600 "$here/state.json" "$home/.local/share/dev.t3boat.app/state.json"
+# Its T3 descriptor and session as a previous wake left them: without them the app wakes the
+# machine to prime T3 Code's connection, which this test must not do.
+install -D -m 600 "$here/cache.json" "$home/.local/share/dev.t3boat.app/machines/bx_e2e00001/cache.json"
 export HOME="$home" XDG_DATA_HOME="$home/.local/share" XDG_CONFIG_HOME="$home/.config" RUST_LOG=info
 status=0
 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
