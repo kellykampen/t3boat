@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
-# Runs on a Boat sandbox, as `user`. Idempotent; also used to upgrade a machine.
+# Runs on a Boat sandbox, as `user`. Idempotent; also used to upgrade a machine. A version of `-`
+# upgrades a running machine live: T3 is left as it runs, neither installed nor restarted.
 #   T3BOAT_SECRET=<watchdog-secret> [T3BOAT_TAILSCALE_KEY_FILE=<path>] \
-#     provision.sh <t3-version> <sleep-after-secs> <snapshot-name> <mint-upstream-token:0|1> <name> \
-#     <fresh-from-snapshot:0|1>
+#     provision.sh <t3-version|-> <sleep-after-secs> <snapshot-name> <mint-upstream-token:0|1> <name> \
+#     <fresh-from-snapshot:0|1> <sandbox-id>
 # Expects watchdog.mjs next to it. Prints one JSON line: {"environmentId", "upstreamToken"?}.
 # T3BOAT_TAILSCALE_KEY_FILE: a file holding a Tailscale auth key; set only when creating a
 # machine with Tailscale on. The key never appears in an argument list.
 set -euo pipefail
 
-version="$1" sleep_after="$2" snapshot="$3" mint_upstream="$4" name="$5" fresh="$6"
+version="$1" sleep_after="$2" snapshot="$3" mint_upstream="$4" name="$5" fresh="$6" sandbox="$7"
 secret="$T3BOAT_SECRET"
+# A live upgrade runs on a machine in use: it must never wipe it as a fresh copy.
+if [ "$version" = - ] && [ "$fresh" = 1 ]; then
+  echo "refusing a live upgrade of a fresh disk" >&2
+  exit 1
+fi
 
 # A new machine started from a saved snapshot, maybe another t3boat machine's: drop that
 # machine's identity before it can act as it (its watchdog would snapshot over the source's
@@ -31,10 +37,14 @@ chmod 700 "$boat_dir"
 
 # T3 server pinned to the desktop app's version, as a systemd service that survives resumes.
 # It is restarted only when something it runs on changed: a restart drops every T3 Code
-# connection, and most upgrades only touch the watchdog.
+# connection, and most upgrades only touch the watchdog. Live, what it reads below takes effect
+# at its next start.
+live=0
+[ "$version" != - ] || live=1
 restart_t3=0
-# A snapshot's own t3 binary is not trusted: a share code can come from anyone.
-if [ "$fresh" = 1 ] || [ "$("$t3" --version 2>/dev/null || true)" != "t3 v$version" ]; then
+# A snapshot's own t3 binary is not trusted: a share code can come from anyone. A fresh disk is
+# only ever provisioned by a create, never live.
+if [ "$live" = 0 ] && { [ "$fresh" = 1 ] || [ "$("$t3" --version 2>/dev/null || true)" != "t3 v$version" ]; }; then
   if ! curl -fsSL https://t3.codes/install.sh | T3CODE_VERSION="$version" sh >"$boat_dir/install.log" 2>&1; then
     echo "T3 install failed" >&2
     tail -n 40 "$boat_dir/install.log" >&2
@@ -58,10 +68,12 @@ if [ "$(cat /etc/machine-info 2>/dev/null || true)" != "$machine_info" ]; then
   echo "$machine_info" | sudo tee /etc/machine-info >/dev/null
   restart_t3=1
 fi
-"$t3" service install --allow-downgrade >/dev/null
-systemctl --user daemon-reload
-systemctl --user is-active --quiet t3code.service || restart_t3=1
-[ "$restart_t3" = 0 ] || systemctl --user restart t3code.service
+if [ "$live" = 0 ]; then
+  "$t3" service install --allow-downgrade >/dev/null
+  systemctl --user daemon-reload
+  systemctl --user is-active --quiet t3code.service || restart_t3=1
+  [ "$restart_t3" = 0 ] || systemctl --user restart t3code.service
+fi
 
 ready=0
 for _ in $(seq 1 120); do
@@ -74,16 +86,17 @@ if [ "$ready" != 1 ]; then
   exit 1
 fi
 
-# Watchdog: its own read-only T3 token, kept across upgrades.
+# Watchdog: its own read-only T3 token, kept across upgrades. It names its sandbox by id: no
+# BOAT_ID in its env, so `boat stop self` can't resolve.
 config="$boat_dir/config.json"
 watchdog_token="$(node -e 'try{process.stdout.write(require(process.argv[1]).t3Token||"")}catch{}' "$config")"
 if [ -z "$watchdog_token" ]; then
   watchdog_token="$("$t3" auth session issue --token-only --ttl 3650d --label t3boat-watchdog --scope orchestration:read)"
 fi
-SECRET="$secret" TOKEN="$watchdog_token" SLEEP="$sleep_after" SNAPSHOT="$snapshot" node -e '
+SECRET="$secret" TOKEN="$watchdog_token" SLEEP="$sleep_after" SNAPSHOT="$snapshot" SANDBOX="$sandbox" node -e '
   const e = process.env;
   require("fs").writeFileSync(process.argv[1], JSON.stringify({
-    secret: e.SECRET, t3Token: e.TOKEN, sleepAfterSecs: Number(e.SLEEP), snapshot: e.SNAPSHOT
+    secret: e.SECRET, t3Token: e.TOKEN, sleepAfterSecs: Number(e.SLEEP), snapshot: e.SNAPSHOT, sandbox: e.SANDBOX
   }, null, 2), { mode: 0o600 });
 ' "$config"
 install -m 600 "$here/watchdog.mjs" "$boat_dir/watchdog.mjs"

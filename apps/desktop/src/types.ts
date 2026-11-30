@@ -30,6 +30,7 @@ export interface MachineView {
   tailnetUrl: string | null; // its T3 over Tailscale Serve HTTPS (https://t3boat-<name>.<tailnet>.ts.net), once published
   tailnetRoute: boolean; // t3boat's proxy reaches it over the tailnet right now (else over Boat's URL)
   tailnetHttpsOff: boolean; // HTTPS certificates are off on the tailnet: it can't be published there
+  waiting: boolean; // an agent there waits on the user: a resize waits for the next sleep
 }
 
 /** `tailscale_connect`'s progress. `url`: the sign-in page; null while a tailnet admin must approve the device. */

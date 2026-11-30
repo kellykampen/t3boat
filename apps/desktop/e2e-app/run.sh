@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Remote only (CI on UbiCloud): runs the built app under Xvfb on a throwaway HOME with fake Boat
+# and T3. Usage: run.sh <app-binary> <out-dir>. Needs tauri-driver, WebKitWebDriver, xvfb-run,
+# dbus-run-session.
+set -euo pipefail
+app="$(realpath "$1")"; out="$(realpath -m "$2")"; here="$(cd "$(dirname "$0")" && pwd)"
+mkdir -p "$out"
+home="$(mktemp -d)"
+install -D -m 755 "$here/fake-boat.sh" "$home/.ascii/bin/boat"
+install -D -m 755 "$here/fake-t3.sh" "$home/.t3/bin/t3"
+install -D -m 600 "$here/state.json" "$home/.local/share/dev.t3boat.app/state.json"
+# Its T3 descriptor and session as a previous wake left them: without them the app wakes the
+# machine to prime T3 Code's connection, which this test must not do.
+install -D -m 600 "$here/cache.json" "$home/.local/share/dev.t3boat.app/machines/bx_e2e00001/cache.json"
+export HOME="$home" XDG_DATA_HOME="$home/.local/share" XDG_CONFIG_HOME="$home/.config" RUST_LOG=info
+status=0
+dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
+  tauri-driver >"$0/tauri-driver.log" 2>&1 & d=$!
+  for _ in $(seq 1 50); do curl -sf http://127.0.0.1:4444/status >/dev/null && break; sleep 0.2; done
+  node "$1/app.e2e.mjs" "$2" "$0/screenshots"; s=$?
+  kill $d 2>/dev/null || true; exit $s
+' "$out" "$here" "$app" || status=$?
+cp "$home/boat-calls.log" "$out/boat-calls.log" 2>/dev/null || true
+cp "$home/t3-calls.log" "$out/t3-calls.log" 2>/dev/null || true
+echo "Boat CLI calls made by the app:"; sort "$out/boat-calls.log" | uniq -c || true
+# The app must not have tried to change the (fake) sandbox while only being looked at.
+if sed -E 's/^(--[a-z-]+ )*//' "$out/boat-calls.log" 2>/dev/null | grep -qE '^(resume|stop|delete|new|exec|scp|host|snapshot [^s]|snapshot rm) '; then
+  echo "the app tried to change a sandbox"; status=1
+fi
+exit $status
