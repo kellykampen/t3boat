@@ -96,3 +96,55 @@ jobs:
           path: |
             apps/desktop/e2e-results
             apps/desktop/e2e-report
+
+  e2e-app:
+    name: Desktop real-app E2E (remote, Tauri + WebDriver)
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runner identity
+        run: |
+          echo "runner: $RUNNER_NAME ($RUNNER_OS/$RUNNER_ARCH)"
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install JavaScript dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install Tauri, WebDriver and display libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libssl-dev libdbus-1-dev pkg-config build-essential \
+            webkit2gtk-driver xvfb xauth dbus-x11
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --locked
+
+      - name: Build the app (debug, real backend and UI)
+        working-directory: apps/desktop
+        run: bunx tauri build --debug --no-bundle
+
+      - name: Real-app E2E
+        working-directory: apps/desktop
+        run: e2e-app/run.sh src-tauri/target/debug/t3boat e2e-app-results
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-real-app-e2e
+          path: apps/desktop/e2e-app-results
