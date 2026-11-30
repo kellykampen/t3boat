@@ -461,9 +461,14 @@ fn answer_head(status: StatusCode, headers: &HeaderMap) -> axum::http::response:
     out
 }
 
-/// What a request woke the machine for, as logged: its path. The query may carry tokens.
+/// What a request woke the machine for, as logged: its path, minus the query and, on a route
+/// that carries its token in the path, everything after the route. Both may carry tokens.
 fn wake_reason(target: &str) -> String {
-    format!("a request to {}", target.split('?').next().unwrap_or_default())
+    let path = target.split('?').next().unwrap_or_default();
+    match URL_TOKEN_ROUTES.iter().find(|r| path.starts_with(*r)) {
+        Some(route) => format!("a request to {route}…"),
+        None => format!("a request to {path}"),
+    }
 }
 
 /// Wakes the machine for a request that may, and answers 503 for one that may not.

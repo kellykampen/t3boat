@@ -259,4 +259,13 @@ async fn an_unauthorized_tunnel_is_refused_before_anything_else() {
 fn a_wake_reason_never_carries_the_query() {
     assert_eq!(super::wake_reason("/api/preview/tunnel?port=1&token=secret"), "a request to /api/preview/tunnel");
     assert_eq!(super::wake_reason("/ws/voice"), "a request to /ws/voice");
+    // Routes that carry their token in the path keep only the route.
+    for (target, logged) in [
+        ("/api/attachments/upload/tok-secret", "a request to /api/attachments/upload/…"),
+        (&format!("{}tok-secret/a.png?x=1", super::assets::ROUTE), &format!("a request to {}…", super::assets::ROUTE)),
+    ] {
+        let reason = super::wake_reason(target);
+        assert_eq!(reason, *logged);
+        assert!(!reason.contains("tok-secret"));
+    }
 }
