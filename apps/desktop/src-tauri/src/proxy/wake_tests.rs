@@ -269,3 +269,45 @@ fn a_wake_reason_never_carries_the_query() {
         assert!(!reason.contains("tok-secret"));
     }
 }
+
+/// The same race on the HTTP relay: Boat last said running, the machine's gateway answers 502,
+/// the relay asks Boat again and hears "stopped". A stream read T3 Code repeats on its own is
+/// answered 503 and never resumes the machine, however often it is retried.
+#[tokio::test]
+async fn the_relay_retry_after_a_stop_does_not_wake_for_background_reads() {
+    let h = Harness::new("relay-race", Power::Running).await;
+    let client = reqwest::Client::new();
+    for attempt in 0..3 {
+        h.machine.set_power_for_test(Power::Running);
+        let res = client
+            .get(format!("http://localhost:{}/api/preview-stream/snapshot.jpg", h.proxy))
+            .header("authorization", format!("DPoP {CLIENT_TOKEN}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE, "attempt {attempt}");
+    }
+    let infos = h.boat_calls().iter().filter(|c| c.starts_with("info bx_test")).count();
+    assert!(infos >= 3, "the relay re-checked Boat after each 502: {:?}", h.boat_calls());
+    assert!(!h.woke(), "boat calls: {:?}", h.boat_calls());
+    assert_eq!(h.machine.power(), Power::Stopped, "the re-check recorded the stop");
+    assert!(!h.machine.used_for_test(), "background reads are not use");
+}
+
+/// The contrast: on the same race, explicit work from T3 Code (an authorized request with no
+/// route of its own) still wakes the machine, once.
+#[tokio::test]
+async fn the_relay_retry_after_a_stop_still_wakes_for_explicit_work() {
+    let h = Harness::new("relay-race-work", Power::Running).await;
+    let res = reqwest::Client::new()
+        .post(format!("http://localhost:{}/api/some-command", h.proxy))
+        .header("authorization", format!("DPoP {CLIENT_TOKEN}"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    // The fake Boat refuses the resume, so the request ends 503 after the attempt.
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let resumes = h.boat_calls().iter().filter(|c| c.starts_with("resume")).count();
+    assert_eq!(resumes, 1, "boat calls: {:?}", h.boat_calls());
+}

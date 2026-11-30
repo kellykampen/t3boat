@@ -791,9 +791,15 @@ impl LogFile {
         if std::fs::rename(&path, self.dir.join("t3boat.log.1")).is_err() {
             return;
         }
-        if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            self.file = file;
-            self.len = 0;
+        match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(file) => {
+                self.file = file;
+                self.len = 0;
+            }
+            // Keep writing where the handle points, under its old name again.
+            Err(_) => {
+                let _ = std::fs::rename(self.dir.join("t3boat.log.1"), path);
+            }
         }
     }
 }
